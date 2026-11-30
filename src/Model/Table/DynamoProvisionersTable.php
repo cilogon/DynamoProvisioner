@@ -104,14 +104,16 @@ class DynamoProvisionersTable extends Table {
     ]);
     
     $this->setPermissions([
-      'entity' => [
-        'delete' => false, // Delete the pluggable object instead
-        'edit' =>   ['platformAdmin', 'coAdmin'],
-        'view' =>   ['platformAdmin', 'coAdmin']
-      ],
-      'table' => [
-        'add' =>    false,
-        'index' =>  ['platformAdmin', 'coAdmin']
+      'ui' => [
+        'entity' => [
+          'delete' => false, // Delete the pluggable object instead
+          'edit' =>   ['platformAdmin', 'coAdmin'],
+          'view' =>   ['platformAdmin', 'coAdmin']
+        ],
+        'table' => [
+          'add' =>    false,
+          'index' =>  ['platformAdmin', 'coAdmin']
+        ]
       ]
     ]);
     
@@ -250,9 +252,17 @@ class DynamoProvisionersTable extends Table {
       $item['cm_status'] = ['S' => $this->getEnumConstName(StatusEnum::class, $person->status)];
     }
     
-    // Group memberships
+    // Group memberships. Registry 5 memberships have no owner flag: a Person
+    // owns a Group by being a member of that Group's owners group.
     $memberships = [];
     if (!empty($person->group_members)) {
+      $memberGroupIds = [];
+      foreach ($person->group_members as $m) {
+        if (!empty($m->group_id)) {
+          $memberGroupIds[] = (int)$m->group_id;
+        }
+      }
+
       foreach ($person->group_members as $m) {
         $map = [];
         
@@ -264,7 +274,10 @@ class DynamoProvisionersTable extends Table {
           $map['cm_name'] = ['S' => $m->group->name];
         }
         
-        $map['cm_owner'] = ['BOOL' => (bool)($m->owner ?? false)];
+        $ownersGroupId = $m->group->owners_group_id ?? null;
+        $map['cm_owner'] = [
+          'BOOL' => !empty($ownersGroupId) && in_array((int)$ownersGroupId, $memberGroupIds, true)
+        ];
         
         if (!empty($m->valid_from)) {
           $map['cm_valid_from'] = ['S' => $m->valid_from->toDateTimeString()];
@@ -319,11 +332,11 @@ class DynamoProvisionersTable extends Table {
         if (!empty($r->title)) {
           $map['cm_title'] = ['S' => $r->title];
         }
-        if (!empty($r->o)) {
-          $map['cm_o'] = ['S' => $r->o];
+        if (!empty($r->organization)) {
+          $map['cm_o'] = ['S' => $r->organization];
         }
-        if (!empty($r->ou)) {
-          $map['cm_ou'] = ['S' => $r->ou];
+        if (!empty($r->department)) {
+          $map['cm_ou'] = ['S' => $r->department];
         }
         if (!empty($r->valid_from)) {
           $map['cm_valid_from'] = ['S' => $r->valid_from->toDateTimeString()];
@@ -402,22 +415,23 @@ class DynamoProvisionersTable extends Table {
       $item['cm_names'] = ['L' => $names];
     }
     
-    // SSH Keys
-    // NOTE: SshKeys functionality (SshKey in v4) does not exist in v5 core yet.
-    // This code is commented out until SSH Keys functionality is added to v5 or provided via plugin.
-    /*
+    // SSH Keys, provided by the SshKeyAuthenticator plugin. When the Person
+    // has no key, provisioning still delivers a placeholder entity carrying
+    // only the authenticator status, so entries without a key are skipped.
+    // Each key is written as "type key comment", as Registry 4 did.
     $keys = [];
     if (!empty($person->ssh_keys)) {
       foreach ($person->ssh_keys as $k) {
-        $keyString = ($k->type ?? '') . ' ' . ($k->skey ?? '') . ' ' . ($k->comment ?? '');
-        $keys[] = trim($keyString);
+        if (empty($k->skey)) {
+          continue;
+        }
+        $keys[] = ($k->type ?? '') . ' ' . $k->skey . ' ' . ($k->comment ?? '');
       }
     }
-    
+
     if (!empty($keys)) {
       $item['cm_sshkeys'] = ['SS' => $keys];
     }
-    */
     
     // Unix Cluster Accounts
     // NOTE: UnixClusterAccount functionality (UnixClusterAccount in v4) does not exist in v5 core yet.
@@ -459,33 +473,51 @@ class DynamoProvisionersTable extends Table {
     }
     */
     
-    // Terms and Conditions
-    // NOTE: T&C functionality (CoTAndCAgreement in v4) does not exist in v5 core yet.
-    // This code is commented out until T&C is added to v5 or provided via plugin.
-    /*
+    // Terms and Conditions. Provisioning delivers the agreements without the
+    // Terms and Conditions they refer to, so look those up for the description
+    // and status. The agreement time is written as epoch seconds.
     $tandcs = [];
-    if (!empty($person->terms_and_conditions_agreements)) {
-      foreach ($person->terms_and_conditions_agreements as $a) {
-        $map = [];
-        
-        if (!empty($a->terms_and_conditions->description)) {
-          $map['cm_description'] = ['S' => $a->terms_and_conditions->description];
+    if (!empty($person->t_and_c_agreements)) {
+      $termsIds = [];
+      foreach ($person->t_and_c_agreements as $a) {
+        if (!empty($a->terms_and_conditions_id)) {
+          $termsIds[] = (int)$a->terms_and_conditions_id;
         }
-        if (!empty($a->terms_and_conditions->status)) {
-          $map['cm_status'] = ['S' => $this->getEnumConstName(SuspendableStatusEnum::class, $a->terms_and_conditions->status)];
+      }
+
+      $terms = [];
+      if (!empty($termsIds)) {
+        $terms = \Cake\ORM\TableRegistry::getTableLocator()
+          ->get('TermsAndConditions')
+          ->find()
+          ->where(['TermsAndConditions.id IN' => array_unique($termsIds)])
+          ->all()
+          ->indexBy('id')
+          ->toArray();
+      }
+
+      foreach ($person->t_and_c_agreements as $a) {
+        $map = [];
+        $t = $terms[$a->terms_and_conditions_id ?? null] ?? null;
+
+        if (!empty($t->description)) {
+          $map['cm_description'] = ['S' => $t->description];
+        }
+        if (!empty($t->status)) {
+          $map['cm_status'] = ['S' => $this->getEnumConstName(SuspendableStatusEnum::class, $t->status)];
         }
         if (!empty($a->agreement_time)) {
-          $map['cm_agreement_time'] = ['N' => strval($a->agreement_time->toUnixString())];
+          // DynamoDB records the value as a number, but it is sent as a string
+          $map['cm_agreement_time'] = ['N' => strval($a->agreement_time->getTimestamp())];
         }
-        
+
         $tandcs[] = ['M' => $map];
       }
     }
-    
+
     if (!empty($tandcs)) {
       $item['cm_tandc_agreements'] = ['L' => $tandcs];
     }
-    */
     
     // Marshall additional attributes as configured
     $attrMaps = $this->DynamoProvisionerAttrMaps->find()

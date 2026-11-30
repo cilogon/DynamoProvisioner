@@ -88,6 +88,16 @@
               "dynamo_provisioner_id",
               "person_id"
             ]
+          },
+          "dynamo_provisioner_keys_i2": {
+            "columns": [
+              "dynamo_provisioner_id"
+            ]
+          },
+          "dynamo_provisioner_keys_i3": {
+            "columns": [
+              "person_id"
+            ]
           }
         }
       },
