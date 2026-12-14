@@ -29,6 +29,7 @@ declare(strict_types=1);
 
 namespace DynamoProvisioner\Model\Table;
 
+use Cake\Datasource\EntityInterface;
 use Cake\ORM\Table;
 use Cake\Validation\Validator;
 use App\Lib\Enum\ProvisioningEligibilityEnum;
@@ -181,12 +182,16 @@ class DynamoProvisionersTable extends Table {
   /**
    * Delete item from DynamoDB table.
    *
+   * The key is usually a saved key, a DynamoProvisionerKey entity read by
+   * getSavedKeysByPersonId(); its fields are read with array access, which
+   * entities and arrays both support.
+   *
    * @since  COmanage Registry v5.0.0
-   * @param  object $provisioningTarget Provisioning target configuration
-   * @param  array  $key                Key for item to delete
-   * @return bool                       True on success
+   * @param  object                $provisioningTarget Provisioning target configuration
+   * @param  EntityInterface|array $key                Key for item to delete
+   * @return bool                                      True on success
    */
-  protected function deleteUserItem(object $provisioningTarget, array $key): bool
+  protected function deleteUserItem(object $provisioningTarget, EntityInterface|array $key): bool
   {
     $args = [];
     
@@ -584,8 +589,14 @@ class DynamoProvisionersTable extends Table {
       ];
     }
     
-    // Determine if we should delete
-    $deletePerson = ($eligibility == ProvisioningEligibilityEnum::Deleted);
+    // Determine if we should delete. A hard delete (Expunged) is provisioned
+    // before the Person's rows are removed, so it is handled like a soft
+    // delete: the items and saved keys go while they can still be found.
+    $deletePerson = in_array(
+      $eligibility,
+      [ProvisioningEligibilityEnum::Deleted, ProvisioningEligibilityEnum::Expunged],
+      true
+    );
     
     try {
       $success = $this->syncPerson($cfg, $data, $deletePerson);
