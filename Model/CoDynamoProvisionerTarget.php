@@ -473,6 +473,13 @@ class CoDynamoProvisionerTarget extends CoProvisionerPluginTarget {
         break;
     }
 
+    // Petition provision also rewrites the person's groups, and Registry
+    // still passes a person action (eg CoPersonPetitionProvisioned) with
+    // group provisioning data. This plugin only syncs CO Person records.
+    if(empty($provisioningData['CoPerson']['id'])) {
+      return true;
+    }
+
     $success = false;
 
     try {
